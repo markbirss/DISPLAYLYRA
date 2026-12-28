@@ -649,6 +649,7 @@ The current batch is sold out. Stock is expected to be restored around January 1
 https://shop.sipeed.com/store/SPI2HDMI
 
 Further Reading
+
 https://wiki.sipeed.com/hardware/en/modules/spi2hdmi/spi2hdmi.html
 
 
