@@ -51,6 +51,9 @@ EOF
 ```
 *(Reboot once after modifying `/etc/luckfox.cfg` if `SPI0_STATUS=1` was not previously enabled so `/dev/spidev0.0` is initialized).*
 
+```
+sudo reboot
+```
 ---
 
 ## 3. Virtual Framebuffer Kernel Module (`vfb_simple.ko`)
