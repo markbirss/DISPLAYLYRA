@@ -44,7 +44,7 @@ SPI0_CS_RM_IO=4
 ```bash
 sudo apt update
 sudo apt install -y build-essential bc bison flex libssl-dev libgpiod-dev gpiod fbset kbd console-setup
-sudo ln -sf /usr/src/linux-headers-\((uname -r) /lib/modules/\)(uname -r)/build
+sudo ln -sf /usr/src/linux-headers-`uname -r` /lib/modules/`uname -r`/build
 ```
 
 ---
