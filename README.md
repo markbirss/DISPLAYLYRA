@@ -663,4 +663,4 @@ https://wiki.sipeed.com/hardware/en/modules/spi2hdmi/spi2hdmi.html
 ## ☕ Support My Work
 If this open hardware project brings utility to you, consider supporting my design pipeline!
 
-[![Buy Me A Coffee](https://img.shields.io/badge/buy_me_a_coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)]
+[![Buy Me A Coffee](https://img.shields.io/badge/buy_me_a_coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/mark.birss)
