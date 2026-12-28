@@ -240,7 +240,7 @@ dmesg | grep SPI2HDMI
 ## 4. Windowed Userspace SPI Bridge (`spi2hdmi-bridge`)
 
 Key design details for Rockchip RK3506 + Sipeed SPI2HDMI:
-* **SPI Mode & Speed:** `SPI_MODE_0` (`CPOL=0, CPHA=0`), `1 MHz` initialization commands (`0x88 0x00` for 1× `640×480` scale, `0x3A 0x55` for RGB565, `0x29` Display ON), and `25 MHz` pixel streaming.
+* **SPI Mode & Speed:** `SPI_MODE_0` (`CPOL=0, CPHA=0`), `1 MHz` initialization commands (`0x88 0x00` for 1× `640×480` scale, `0x3A 0x55` for RGB565, `0x29` Display ON), and `30 MHz` pixel streaming.
 * **Manual GPIO `CS` (`RM_IO3`) + `D/C` (`RM_IO2`):** Keeps `CS` held continuously LOW across multi-byte command + parameter transfers without triggering Rockchip `SPI_NO_CS` driver errors.
 * **Single-Scanline Windowing (`BAND_LINES 1`):** Transfers `1,280` bytes per scanline (`< 4096`-byte Rockchip `spidev` buffer limit) with dirty-line tracking and RGB565 endian byte-swapping.
 
@@ -265,7 +265,7 @@ cat << 'EOF' > spi2hdmi_bridge.c
 #define H 480
 #define BAND_LINES 1
 #define SPI_MODE   SPI_MODE_0
-#define SPI_SPEED  25000000
+#define SPI_SPEED  30000000
 #define INIT_SPEED 1000000
 #define DC_LINE    2 /* RM_IO2 */
 #define CS_LINE    3 /* RM_IO3 */
