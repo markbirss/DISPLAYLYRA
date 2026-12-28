@@ -103,6 +103,9 @@ cat << 'EOF' > vfb_simple.c
 #include <linux/vmalloc.h>
 #include <linux/mm.h>
 #include <linux/uaccess.h>
+#include <linux/wait.h>
+#include <linux/poll.h>
+#include <linux/atomic.h>
 
 #define VFB_WIDTH  640
 #define VFB_HEIGHT 480
@@ -112,119 +115,154 @@ cat << 'EOF' > vfb_simple.c
 static struct fb_info *info;
 static void *vmem;
 static u32 pseudo_palette[16];
+static DECLARE_WAIT_QUEUE_HEAD(vfb_waitq);
+static atomic_t vfb_dirty_seq = ATOMIC_INIT(0);
+
+static void vfb_mark_dirty(void)
+{
+        atomic_inc(&vfb_dirty_seq);
+        wake_up_interruptible(&vfb_waitq);
+}
 
 static struct fb_var_screeninfo vfb_var = {
-	.xres = VFB_WIDTH,
-	.yres = VFB_HEIGHT,
-	.xres_virtual = VFB_WIDTH,
-	.yres_virtual = VFB_HEIGHT,
-	.bits_per_pixel = VFB_BPP,
-	.red   = { .offset = 11, .length = 5 },
-	.green = { .offset = 5,  .length = 6 },
-	.blue  = { .offset = 0,  .length = 5 },
-	.activate = FB_ACTIVATE_NOW,
+        .xres = VFB_WIDTH,
+        .yres = VFB_HEIGHT,
+        .xres_virtual = VFB_WIDTH,
+        .yres_virtual = VFB_HEIGHT,
+        .bits_per_pixel = VFB_BPP,
+        .red   = { .offset = 11, .length = 5 },
+        .green = { .offset = 5,  .length = 6 },
+        .blue  = { .offset = 0,  .length = 5 },
+        .pixclock = 108695, /* ~30 Hz refresh hint for 640x480 */
+        .activate = FB_ACTIVATE_NOW,
 };
 
 static struct fb_fix_screeninfo vfb_fix = {
-	.id = "spi2hdmi_fb",
-	.type = FB_TYPE_PACKED_PIXELS,
-	.visual = FB_VISUAL_TRUECOLOR,
-	.line_length = VFB_WIDTH * (VFB_BPP / 8),
-	.smem_len = VFB_SIZE,
-	.accel = FB_ACCEL_NONE,
+        .id = "spi2hdmi_fb",
+        .type = FB_TYPE_PACKED_PIXELS,
+        .visual = FB_VISUAL_TRUECOLOR,
+        .line_length = VFB_WIDTH * (VFB_BPP / 8),
+        .smem_len = VFB_SIZE,
+        .accel = FB_ACCEL_NONE,
 };
 
 static ssize_t vfb_read(struct fb_info *fb, char __user *buf,
-			size_t count, loff_t *ppos)
+                        size_t count, loff_t *ppos)
 {
-	unsigned long p = *ppos;
-	if (p >= VFB_SIZE)
-		return 0;
-	if (count > VFB_SIZE - p)
-		count = VFB_SIZE - p;
-	if (copy_to_user(buf, (char *)vmem + p, count))
-		return -EFAULT;
-	*ppos += count;
-	return count;
+        unsigned long p = *ppos;
+        if (p >= VFB_SIZE)
+                return 0;
+        if (count > VFB_SIZE - p)
+                count = VFB_SIZE - p;
+        if (copy_to_user(buf, (char *)vmem + p, count))
+                return -EFAULT;
+        *ppos += count;
+        return count;
 }
 
 static ssize_t vfb_write(struct fb_info *fb, const char __user *buf,
-			 size_t count, loff_t *ppos)
+                         size_t count, loff_t *ppos)
 {
-	unsigned long p = *ppos;
-	if (p >= VFB_SIZE)
-		return -ENOSPC;
-	if (count > VFB_SIZE - p)
-		count = VFB_SIZE - p;
-	if (copy_from_user((char *)vmem + p, buf, count))
-		return -EFAULT;
-	*ppos += count;
-	return count;
+        unsigned long p = *ppos;
+        if (p >= VFB_SIZE)
+                return -ENOSPC;
+        if (count > VFB_SIZE - p)
+                count = VFB_SIZE - p;
+        if (copy_from_user((char *)vmem + p, buf, count))
+                return -EFAULT;
+        *ppos += count;
+        vfb_mark_dirty();
+        return count;
 }
 
 static int vfb_setcolreg(unsigned regno, unsigned red, unsigned green,
-			 unsigned blue, unsigned transp, struct fb_info *fb)
+                         unsigned blue, unsigned transp, struct fb_info *fb)
 {
-	if (regno >= 16)
-		return -EINVAL;
-	((u32 *)fb->pseudo_palette)[regno] =
-		((red >> 11) << 11) | ((green >> 10) << 5) | (blue >> 11);
-	return 0;
+        if (regno >= 16)
+                return -EINVAL;
+        ((u32 *)fb->pseudo_palette)[regno] =
+                ((red >> 11) << 11) | ((green >> 10) << 5) | (blue >> 11);
+        return 0;
+}
+
+static void vfb_fillrect(struct fb_info *fb, const struct fb_fillrect *rect)
+{
+        sys_fillrect(fb, rect);
+        vfb_mark_dirty();
+}
+
+static void vfb_copyarea(struct fb_info *fb, const struct fb_copyarea *area)
+{
+        sys_copyarea(fb, area);
+        vfb_mark_dirty();
+}
+
+static void vfb_imageblit(struct fb_info *fb, const struct fb_image *image)
+{
+        sys_imageblit(fb, image);
+        vfb_mark_dirty();
+}
+
+static __poll_t vfb_poll(struct fb_info *fb, struct file *file, poll_table *wait)
+{
+        poll_wait(file, &vfb_waitq, wait);
+        return EPOLLIN | EPOLLRDNORM;
 }
 
 static int vfb_mmap(struct fb_info *fb, struct vm_area_struct *vma)
 {
-	return remap_vmalloc_range(vma, (void *)fb->screen_base, vma->vm_pgoff);
+        return remap_vmalloc_range(vma, (void *)fb->screen_base, vma->vm_pgoff);
 }
 
 static const struct fb_ops vfb_ops = {
-	.owner        = THIS_MODULE,
-	.fb_read      = vfb_read,
-	.fb_write     = vfb_write,
-	.fb_setcolreg = vfb_setcolreg,
-	.fb_fillrect  = sys_fillrect,
-	.fb_copyarea  = sys_copyarea,
-	.fb_imageblit = sys_imageblit,
-	.fb_mmap      = vfb_mmap,
+        .owner        = THIS_MODULE,
+        .fb_read      = vfb_read,
+        .fb_write     = vfb_write,
+        .fb_setcolreg = vfb_setcolreg,
+        .fb_fillrect  = vfb_fillrect,
+        .fb_copyarea  = vfb_copyarea,
+        .fb_imageblit = vfb_imageblit,
+        .fb_poll      = vfb_poll,
+        .fb_mmap      = vfb_mmap,
 };
 
 static int __init vfb_init(void)
 {
-	vmem = vmalloc_user(VFB_SIZE);
-	if (!vmem)
-		return -ENOMEM;
+        vmem = vmalloc_user(VFB_SIZE);
+        if (!vmem)
+                return -ENOMEM;
 
-	memset(vmem, 0, VFB_SIZE);
+        memset(vmem, 0, VFB_SIZE);
 
-	info = framebuffer_alloc(0, NULL);
-	if (!info) {
-		vfree(vmem);
-		return -ENOMEM;
-	}
+        info = framebuffer_alloc(0, NULL);
+        if (!info) {
+                vfree(vmem);
+                return -ENOMEM;
+        }
 
-	info->screen_base = (char __iomem *)vmem;
-	info->screen_size = VFB_SIZE;
-	info->fbops = &vfb_ops;
-	info->var = vfb_var;
-	info->fix = vfb_fix;
-	info->pseudo_palette = pseudo_palette;
+        info->screen_base = (char __iomem *)vmem;
+        info->screen_size = VFB_SIZE;
+        info->fbops = &vfb_ops;
+        info->var = vfb_var;
+        info->fix = vfb_fix;
+        info->pseudo_palette = pseudo_palette;
 
-	if (register_framebuffer(info) < 0) {
-		framebuffer_release(info);
-		vfree(vmem);
-		return -EINVAL;
-	}
+        if (register_framebuffer(info) < 0) {
+                framebuffer_release(info);
+                vfree(vmem);
+                return -EINVAL;
+        }
 
-	pr_info("SPI2HDMI: registered /dev/fb%d (%dx%d RGB565)\n",
-		info->node, VFB_WIDTH, VFB_HEIGHT);
-	return 0;
+        pr_info("SPI2HDMI: registered /dev/fb%d (%dx%d RGB565, 30Hz)\n",
+                info->node, VFB_WIDTH, VFB_HEIGHT);
+        return 0;
 }
 
 static void __exit vfb_exit(void)
 {
-	unregister_framebuffer(info);
-	framebuffer_release(info);
-	vfree(vmem);
+        unregister_framebuffer(info);
+        framebuffer_release(info);
+        vfree(vmem);
 }
 
 module_init(vfb_init);
@@ -266,6 +304,7 @@ cat << 'EOF' > spi2hdmi_bridge.c
 #include <fcntl.h>
 #include <linux/gpio.h>
 #include <linux/spi/spidev.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -276,9 +315,9 @@ cat << 'EOF' > spi2hdmi_bridge.c
 
 #define W 640
 #define H 480
-#define BAND_LINES 1
+#define BAND_LINES 80
 #define SPI_MODE   SPI_MODE_0
-#define SPI_SPEED  30000000
+#define SPI_SPEED  50000000
 #define INIT_SPEED 1000000
 #define DC_LINE    2 /* RM_IO2 */
 #define CS_LINE    3 /* RM_IO3 */
@@ -287,143 +326,146 @@ static int spi_fd, gpio_lines_fd;
 
 static void set_pins(uint8_t dc, uint8_t cs)
 {
-	struct gpiohandle_data data = { .values = { dc, cs } };
-	ioctl(gpio_lines_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &data);
+        struct gpiohandle_data data = { .values = { dc, cs } };
+        ioctl(gpio_lines_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &data);
 }
 
 static void spi_write_buf_spd(const uint8_t *buf, size_t len, uint32_t spd)
 {
-	struct spi_ioc_transfer tr = {
-		.tx_buf = (unsigned long)buf,
-		.len = len,
-		.speed_hz = spd,
-		.bits_per_word = 8,
-	};
-	if (ioctl(spi_fd, SPI_IOC_MESSAGE(1), &tr) < 0)
-		perror("SPI_IOC_MESSAGE");
+        struct spi_ioc_transfer tr = {
+                .tx_buf = (unsigned long)buf,
+                .len = len,
+                .speed_hz = spd,
+                .bits_per_word = 8,
+        };
+        if (ioctl(spi_fd, SPI_IOC_MESSAGE(1), &tr) < 0)
+                perror("SPI_IOC_MESSAGE");
 }
 
 #define spi_write_buf(b, l) spi_write_buf_spd((b), (l), SPI_SPEED)
 
 static void send_cmd_spd(uint8_t cmd, const uint8_t *data, size_t len, uint32_t spd)
 {
-	set_pins(0, 0);
-	spi_write_buf_spd(&cmd, 1, spd);
-	if (len > 0) {
-		set_pins(1, 0);
-		spi_write_buf_spd(data, len, spd);
-	}
-	set_pins(1, 1);
+        set_pins(0, 0);
+        spi_write_buf_spd(&cmd, 1, spd);
+        if (len > 0) {
+                set_pins(1, 0);
+                spi_write_buf_spd(data, len, spd);
+        }
+        set_pins(1, 1);
 }
 
 #define send_cmd(c, d, l) send_cmd_spd((c), (d), (l), SPI_SPEED)
 
 int main(int argc, char **argv)
 {
-	const char *spi_dev  = (argc > 1) ? argv[1] : "/dev/spidev0.0";
-	const char *fb_dev   = (argc > 2) ? argv[2] : "/dev/fb1";
-	const char *gpio_dev = (argc > 3) ? argv[3] : "/dev/gpiochip0";
+        const char *spi_dev  = (argc > 1) ? argv[1] : "/dev/spidev0.0";
+        const char *fb_dev   = (argc > 2) ? argv[2] : "/dev/fb1";
+        const char *gpio_dev = (argc > 3) ? argv[3] : "/dev/gpiochip0";
 
-	int chip_fd = open(gpio_dev, O_RDWR);
-	if (chip_fd < 0) {
-		perror("open gpiochip");
-		return 1;
-	}
+        int chip_fd = open(gpio_dev, O_RDWR);
+        if (chip_fd < 0) { perror("open gpiochip"); return 1; }
 
-	struct gpiohandle_request req;
-	memset(&req, 0, sizeof(req));
-	req.lineoffsets[0] = DC_LINE;
-	req.lineoffsets[1] = CS_LINE;
-	req.default_values[0] = 0;
-	req.default_values[1] = 1;
-	req.flags = GPIOHANDLE_REQUEST_OUTPUT;
-	req.lines = 2;
-	strcpy(req.consumer_label, "spi2hdmi-dc-cs");
+        struct gpiohandle_request req;
+        memset(&req, 0, sizeof(req));
+        req.lineoffsets[0] = DC_LINE;
+        req.lineoffsets[1] = CS_LINE;
+        req.default_values[0] = 0;
+        req.default_values[1] = 1;
+        req.flags = GPIOHANDLE_REQUEST_OUTPUT;
+        req.lines = 2;
+        strcpy(req.consumer_label, "spi2hdmi-dc-cs");
 
-	if (ioctl(chip_fd, GPIO_GET_LINEHANDLE_IOCTL, &req) < 0) {
-		perror("GPIO_GET_LINEHANDLE_IOCTL");
-		return 1;
-	}
-	gpio_lines_fd = req.fd;
-	close(chip_fd);
+        if (ioctl(chip_fd, GPIO_GET_LINEHANDLE_IOCTL, &req) < 0) {
+                perror("GPIO_GET_LINEHANDLE_IOCTL");
+                return 1;
+        }
+        gpio_lines_fd = req.fd;
+        close(chip_fd);
 
-	spi_fd = open(spi_dev, O_RDWR);
-	if (spi_fd < 0) {
-		perror("open spidev");
-		return 1;
-	}
+        spi_fd = open(spi_dev, O_RDWR);
+        if (spi_fd < 0) { perror("open spidev"); return 1; }
 
-	uint8_t mode = SPI_MODE;
-	uint8_t bits = 8;
-	uint32_t speed = SPI_SPEED;
-	if (ioctl(spi_fd, SPI_IOC_WR_MODE, &mode) < 0)
-		perror("SPI_IOC_WR_MODE");
-	ioctl(spi_fd, SPI_IOC_WR_BITS_PER_WORD, &bits);
-	ioctl(spi_fd, SPI_IOC_WR_MAX_SPEED_HZ, &speed);
+        uint8_t mode = SPI_MODE;
+        uint8_t bits = 8;
+        uint32_t speed = SPI_SPEED;
+        ioctl(spi_fd, SPI_IOC_WR_MODE, &mode);
+        ioctl(spi_fd, SPI_IOC_WR_BITS_PER_WORD, &bits);
+        ioctl(spi_fd, SPI_IOC_WR_MAX_SPEED_HZ, &speed);
 
-	/* Wait 200ms for FPGA boot, then send 1x zoom (640x480) + RGB565 init at 1 MHz */
-	usleep(200000);
-	uint8_t zoom = 0x00, fmt = 0x55;
-	for (int k = 0; k < 2; k++) {
-		send_cmd_spd(0x88, &zoom, 1, INIT_SPEED);
-		usleep(5000);
-		send_cmd_spd(0x3A, &fmt, 1, INIT_SPEED);
-		usleep(5000);
-		send_cmd_spd(0x29, NULL, 0, INIT_SPEED);
-		usleep(5000);
-	}
+        usleep(200000);
+        uint8_t zoom = 0x00, fmt = 0x55;
+        uint8_t caset[4] = { 0, 0, (W - 1) >> 8, (W - 1) & 0xFF };
+        for (int k = 0; k < 2; k++) {
+                send_cmd_spd(0x88, &zoom, 1, INIT_SPEED); usleep(5000);
+                send_cmd_spd(0x3A, &fmt, 1, INIT_SPEED);  usleep(5000);
+                send_cmd_spd(0x29, NULL, 0, INIT_SPEED);  usleep(5000);
+                send_cmd_spd(0x2A, caset, 4, INIT_SPEED); usleep(5000);
+        }
 
-	int fb_fd = open(fb_dev, O_RDONLY);
-	if (fb_fd < 0) {
-		perror("open framebuffer");
-		return 1;
-	}
+        int fb_fd = open(fb_dev, O_RDONLY);
+        if (fb_fd < 0) { perror("open framebuffer"); return 1; }
 
-	size_t fb_bytes = W * H * 2;
-	uint8_t *fb = mmap(NULL, fb_bytes, PROT_READ, MAP_SHARED, fb_fd, 0);
-	if (fb == MAP_FAILED) {
-		perror("mmap");
-		return 1;
-	}
+        size_t fb_bytes = W * H * 2;
+        uint8_t *fb = mmap(NULL, fb_bytes, PROT_READ, MAP_SHARED, fb_fd, 0);
+        if (fb == MAP_FAILED) { perror("mmap"); return 1; }
 
-	uint8_t *shadow = calloc(1, fb_bytes);
-	uint8_t *band_buf = malloc(BAND_LINES * W * 2);
+        uint8_t *shadow = calloc(1, fb_bytes);
+        uint8_t *band_buf = malloc(BAND_LINES * W * 2);
+        memset(shadow, 0xAA, fb_bytes);
 
-	/* Force initial full-screen draw */
-	memset(shadow, 0xAA, fb_bytes);
+        struct pollfd pfd = { .fd = fb_fd, .events = POLLIN };
 
-	while (1) {
-		for (int y = 0; y < H; y += BAND_LINES) {
-			size_t offset = y * W * 2;
-			size_t chunk  = BAND_LINES * W * 2;
+        while (1) {
+                int expected_y = -1;
+                int streaming = 0;
+                int had_dirty = 0;
 
-			if (memcmp(fb + offset, shadow + offset, chunk) == 0)
-				continue;
+                for (int y = 0; y < H; y += BAND_LINES) {
+                        size_t offset = y * W * 2;
+                        size_t chunk  = BAND_LINES * W * 2;
 
-			memcpy(shadow + offset, fb + offset, chunk);
+                        if (memcmp(fb + offset, shadow + offset, chunk) == 0) {
+                                if (streaming) {
+                                        set_pins(1, 1);
+                                        streaming = 0;
+                                }
+                                continue;
+                        }
 
-			/* Byte-swap RGB565 little-endian -> big-endian for SPI2HDMI */
-			const uint16_t *src = (const uint16_t *)(shadow + offset);
-			uint16_t *dst = (uint16_t *)band_buf;
-			for (size_t i = 0; i < (chunk / 2); i++)
-				dst[i] = __builtin_bswap16(src[i]);
+                        had_dirty = 1;
+                        memcpy(shadow + offset, fb + offset, chunk);
 
-			uint8_t caset[4] = { 0, 0, (W - 1) >> 8, (W - 1) & 0xFF };
-			uint8_t raset[4] = { y >> 8, y & 0xFF, (y + BAND_LINES - 1) >> 8, (y + BAND_LINES - 1) & 0xFF };
-			uint8_t ramwr = 0x2C;
+                        const uint16_t *src = (const uint16_t *)(shadow + offset);
+                        uint16_t *dst = (uint16_t *)band_buf;
+                        for (size_t i = 0; i < (chunk / 2); i++)
+                                dst[i] = __builtin_bswap16(src[i]);
 
-			send_cmd(0x2A, caset, 4);
-			send_cmd(0x2B, raset, 4);
+                        if (!streaming || y != expected_y) {
+                                if (streaming) set_pins(1, 1);
+                                uint8_t raset[4] = { y >> 8, y & 0xFF, (H - 1) >> 8, (H - 1) & 0xFF };
+                                uint8_t ramwr = 0x2C;
+                                send_cmd(0x2B, raset, 4);
+                                set_pins(0, 0);
+                                spi_write_buf(&ramwr, 1);
+                                set_pins(1, 0);
+                                streaming = 1;
+                        }
 
-			set_pins(0, 0);
-			spi_write_buf(&ramwr, 1);
-			set_pins(1, 0);
-			spi_write_buf(band_buf, chunk);
-			set_pins(1, 1);
-		}
-		usleep(20000);
-	}
-	return 0;
+                        spi_write_buf(band_buf, chunk);
+                        expected_y = y + BAND_LINES;
+                }
+
+                if (streaming) {
+                        set_pins(1, 1);
+                }
+
+                /* If frame was dirty, loop immediately for max FPS; otherwise wake on fb write or 8ms mmap check */
+                if (!had_dirty) {
+                        poll(&pfd, 1, 8);
+                }
+        }
+        return 0;
 }
 EOF
 ```
