@@ -638,9 +638,13 @@ sudo systemctl start getty@tty1.service
 
 ## Requires
 
-https://www.aliexpress.com/item/1005010430090364.html
+My rk3506-ubuntu OS
+
+https://github.com/markbirss/rk3506-ubuntu/tree/luckfox-bpi
 
 SPI2HDMI Module
+
+https://www.aliexpress.com/item/1005010430090364.html
 
 The current batch is sold out. Stock is expected to be restored around January 10 2027.
 
