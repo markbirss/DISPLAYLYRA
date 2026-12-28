@@ -40,7 +40,7 @@ Connect the Sipeed SPI2HDMI pins to the Luckfox Lyra Plus `RM_IO` header as foll
 Install the build toolchain, `libgpiod` tools, console utilities (`fbset`, `kbd`), link the installed Linux kernel headers, and configure `/etc/luckfox.cfg` so `SPI0` is enabled on `RM_IO4`–`RM_IO7`:
 
 ```bash
-#sudo apt update
+sudo apt update
 sudo apt install -y build-essential bc bison flex libssl-dev libgpiod-dev gpiod fbset kbd console-setup
 
 sudo ln -sf /usr/src/linux-headers-`uname -r` /lib/modules/`uname -r`/build
