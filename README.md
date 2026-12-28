@@ -19,6 +19,7 @@ DIY HDMI output for Luckfox Lyra on spidev0.0 using spi2hdmi module
 ## 1. Hardware Wiring
 
 Connect the Sipeed SPI2HDMI pins to the Luckfox Lyra Plus `RM_IO` header as follows:
+While a Luckfox Lyra Plus was used really any Luckfox Lyra should work
 
 | Sipeed SPI2HDMI Pin | Luckfox Lyra Plus Pin | GPIO / Function | Notes |
 | :--- | :--- | :--- | :--- |
