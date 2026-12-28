@@ -597,7 +597,7 @@ Description=Sipeed SPI2HDMI Framebuffer Bridge
 After=systemd-modules-load.service systemd-udev-settle.service systemd-user-sessions.service
 
 [Service]
-ExecStartPre=/bin/sh -c 'for i in \$(seq 1 30); do [ -c /dev/spidev0.0 ] && [ -c /dev/fb1 ] && exit 0; sleep 0.2; done; exit 1'
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 30); do [ -c /dev/spidev0.0 ] && [ -c /dev/fb1 ] && exit 0; sleep 0.2; done; exit 1'
 ExecStart=/usr/local/bin/spi2hdmi-bridge /dev/spidev0.0 /dev/fb1 /dev/gpiochip0
 ExecStartPost=/bin/sh -c 'sleep 1 && /usr/bin/dmesg -n 1 && /usr/bin/con2fbmap 1 1 && /usr/bin/setfont -C /dev/tty1 /usr/share/consolefonts/Lat15-VGA16.psf.gz && /bin/systemctl restart getty@tty1.service'
 Restart=always
