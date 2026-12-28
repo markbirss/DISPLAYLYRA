@@ -18,7 +18,7 @@ DIY HDMI output for Luckfox Lyra on spidev0.0 using spi2hdmi module
 
 ---
 
-## 0. Increase spidev.bufsiz in luckfox lyra sdk
+## 0. Increase spidev.bufsiz to 131072 in luckfox lyra sdk dts by modifying the chosen bootargs
 
 ```
 nano ./kernel-6.1/arch/arm/boot/dts/rk3506g-luckfox-lyra-plus-sd.dts
@@ -292,7 +292,7 @@ dmesg | grep SPI2HDMI
 ## 4. Windowed Userspace SPI Bridge (`spi2hdmi-bridge`)
 
 Key design details for Rockchip RK3506 + Sipeed SPI2HDMI:
-* **SPI Mode & Speed:** `SPI_MODE_0` (`CPOL=0, CPHA=0`), `1 MHz` initialization commands (`0x88 0x00` for 1× `640×480` scale, `0x3A 0x55` for RGB565, `0x29` Display ON), and `30 MHz` pixel streaming.
+* **SPI Mode & Speed:** `SPI_MODE_0` (`CPOL=0, CPHA=0`), `1 MHz` initialization commands (`0x88 0x00` for 1× `640×480` scale, `0x3A 0x55` for RGB565, `0x29` Display ON), and `50 MHz` pixel streaming.
 * **Manual GPIO `CS` (`RM_IO3`) + `D/C` (`RM_IO2`):** Keeps `CS` held continuously LOW across multi-byte command + parameter transfers without triggering Rockchip `SPI_NO_CS` driver errors.
 * **Single-Scanline Windowing (`BAND_LINES 1`):** Transfers `1,280` bytes per scanline (`< 4096`-byte Rockchip `spidev` buffer limit) with dirty-line tracking and RGB565 endian byte-swapping.
 
