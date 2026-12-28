@@ -557,7 +557,7 @@ int main(int argc, char **argv)
 EOF
 ```
 
-### 5.2 Compile & Run Visual Test
+### 5.2 Compile fbtest
 
 ```bash
 cd /home/lyra/spi2hdmi/test
@@ -565,7 +565,6 @@ gcc -O2 fbtest.c -o fbtest
 
 # Stop the login console on tty1 so it does not overwrite the test boxes
 sudo systemctl stop getty@tty1.service
-sudo /home/lyra/spi2hdmi/test/fbtest /dev/fb1
 ```
 
 ### 5.3 Restore `80×30` Ubuntu Login Console
