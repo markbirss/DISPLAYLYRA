@@ -595,6 +595,23 @@ gcc -O2 fbtest.c -o fbtest
 
 Configure `/etc/systemd/system/spi2hdmi.service` to wait for `/dev/spidev0.0` and `/dev/fb1`, launch `spi2hdmi-bridge`, map `/dev/tty1` to `/dev/fb1`, apply the `8×16` VGA console font (`80×30` characters), and restart `getty@tty1` cleanly on boot:
 
+Fixes
+```
+# 1. Lock in BAND_LINES 30 in production spi2hdmi_bridge.c and redeploy
+sudo systemctl stop spi2hdmi.service
+cd ~/spi2hdmi/bridge
+sed -i 's/^#define BAND_LINES.*/#define BAND_LINES 30/' spi2hdmi_bridge.c
+sudo gcc -O3 -mcpu=cortex-a7 -mfpu=neon-vfpv4 spi2hdmi_bridge.c -o /usr/local/bin/spi2hdmi-bridge
+sudo systemctl start spi2hdmi.service
+
+# 2. Match BAND_LINES 30 in spi2hdmi_sweep_test.c
+cd ~/spi2hdmi/speeds
+sed -i 's/^#define BAND_LINES.*/#define BAND_LINES 30/' spi2hdmi_sweep_test.c
+gcc -O3 -mcpu=cortex-a7 -mfpu=neon-vfpv4 spi2hdmi_sweep_test.c -o spi2hdmi_sweep_test
+
+```
+
+
 ```bash
 sudo tee /etc/default/console-setup << 'EOF'
 ACTIVE_CONSOLES="/dev/tty[1-6]"
