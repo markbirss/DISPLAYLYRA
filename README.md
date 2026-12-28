@@ -602,7 +602,7 @@ sudo systemctl stop spi2hdmi.service
 cd ~/spi2hdmi/bridge
 sed -i 's/^#define BAND_LINES.*/#define BAND_LINES 30/' spi2hdmi_bridge.c
 sudo gcc -O3 -mcpu=cortex-a7 -mfpu=neon-vfpv4 spi2hdmi_bridge.c -o /usr/local/bin/spi2hdmi-bridge
-sudo systemctl start spi2hdmi.service
+#sudo systemctl start spi2hdmi.service
 
 # 2. Match BAND_LINES 30 in spi2hdmi_sweep_test.c
 cd ~/spi2hdmi/speeds
