@@ -437,8 +437,8 @@ EOF
 
 ```bash
 cd /home/lyra/spi2hdmi/bridge
-gcc -O2 spi2hdmi_bridge.c -o spi2hdmi-bridge
-sudo cp spi2hdmi-bridge /usr/local/bin/
+#gcc -O2 spi2hdmi_bridge.c -o spi2hdmi-bridge
+sudo gcc -O3 -mcpu=cortex-a7 -mfpu=neon-vfpv4 spi2hdmi_bridge.c -o /usr/local/bin/spi2hdmi-bridge
 ```
 
 ---
