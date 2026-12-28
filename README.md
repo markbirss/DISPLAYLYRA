@@ -26,7 +26,7 @@ nano ./kernel-6.1/arch/arm/boot/dts/rk3506g-luckfox-lyra-plus-sd.dts
 
 dts
 chosen {
-        bootargs = "earlycon=uart8250,mmio32,0xff0a0000 console=tty1 console=ttyFIQ0 storagemedia=sd root=/dev/mmcblk0p3 rootfstype=ext4 rootwait spidev.bufsiz=655360 snd_aloop.index=7 snd_aloop.use_raw_jiffies=1";
+        bootargs = "earlycon=uart8250,mmio32,0xff0a0000 console=tty1 console=ttyFIQ0 storagemedia=sd root=/dev/mmcblk0p3 rootfstype=ext4 rootwait spidev.bufsiz=131072 snd_aloop.index=7 snd_aloop.use_raw_jiffies=1";
 };
 ```
 
