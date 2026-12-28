@@ -1,30 +1,15 @@
 # DISPLAYLYRA
 
 DIY HDMI output for Luckfox Lyra on spidev0.0 using spi2hdmi module 
-
 # Sipeed SPI2HDMI (640×480 RGB565) on Luckfox Lyra Plus
 
 Complete setup guide to drive a **Sipeed SPI2HDMI** display adapter at native **640×480 RGB565** over `/dev/spidev0.0` on a **Luckfox Lyra Plus** (Ubuntu 24.04 / Linux 6.1.99), including a virtual framebuffer kernel module (`/dev/fb1`), a windowed userspace SPI bridge, an RGB565 diagnostic test utility, and automatic `80×30` Linux console output on boot.
 
 ---
 
-```
-lyra@luckfox:~$ cat /etc/luckfox.cfg 
-TP_STATUS=1
-I2C2_STATUS=1
-I2C2_SCL_RM_IO=1
-I2C2_SDA_RM_IO=0
-SPI0_STATUS=1
-SPI0_SPEED=52000000
-SPI0_SCLK_RM_IO=5
-SPI0_MOSI_RM_IO=6
-SPI0_MISO_RM_IO=7
-SPI0_CS_RM_IO=4
-```
-
----
-
 ## 1. Hardware Wiring
+
+Connect the Sipeed SPI2HDMI pins to the Luckfox Lyra Plus `RM_IO` header as follows:
 
 | Sipeed SPI2HDMI Pin | Luckfox Lyra Plus Pin | GPIO / Function | Notes |
 | :--- | :--- | :--- | :--- |
@@ -39,24 +24,44 @@ SPI0_CS_RM_IO=4
 
 ---
 
-## 2. Prerequisites & Kernel Headers
+## 2. Prerequisites, Kernel Headers & `/etc/luckfox.cfg`
+
+Install the build toolchain, `libgpiod` tools, console utilities (`fbset`, `kbd`), link the installed Linux kernel headers, and configure `/etc/luckfox.cfg` so `SPI0` is enabled on `RM_IO4`–`RM_IO7`:
 
 ```bash
 sudo apt update
 sudo apt install -y build-essential bc bison flex libssl-dev libgpiod-dev gpiod fbset kbd console-setup
-sudo ln -sf /usr/src/linux-headers-`uname -r` /lib/modules/`uname -r`/build
+
+sudo ln -sf /usr/src/linux-headers-(uname -r) /lib/modules/(uname -r)/build
+ls -la /lib/modules/\$(uname -r)/build
+
+sudo tee /etc/luckfox.cfg << 'EOF'
+TP_STATUS=1
+I2C2_STATUS=1
+I2C2_SCL_RM_IO=1
+I2C2_SDA_RM_IO=0
+SPI0_STATUS=1
+SPI0_SPEED=52000000
+SPI0_SCLK_RM_IO=5
+SPI0_MOSI_RM_IO=6
+SPI0_MISO_RM_IO=7
+SPI0_CS_RM_IO=4
+EOF
 ```
+*(Reboot once after modifying `/etc/luckfox.cfg` if `SPI0_STATUS=1` was not previously enabled so `/dev/spidev0.0` is initialized).*
 
 ---
 
 ## 3. Virtual Framebuffer Kernel Module (`vfb_simple.ko`)
 
+Because the Luckfox Lyra's built-in MIPI display controller claims `/dev/fb0`, this kernel module registers a zero-initialized `640×480` 16-bit RGB565 virtual framebuffer at **`/dev/fb1`** with full `mmap()` and `fbcon` support.
+
+### 3.1 Create `Makefile` & `vfb_simple.c`
+
 ```bash
 mkdir -p /home/lyra/spi2hdmi/vfb_mod && cd /home/lyra/spi2hdmi/vfb_mod
-```
 
-### `Makefile`
-```makefile
+cat << 'EOF' > Makefile
 obj-m += vfb_simple.o
 
 all:
@@ -64,10 +69,9 @@ all:
 
 clean:
 	make -C /lib/modules/$(shell uname -r)/build M=$(PWD) clean
-```
+EOF
 
-### `vfb_simple.c`
-```c
+cat << 'EOF' > vfb_simple.c
 #include <linux/module.h>
 #include <linux/fb.h>
 #include <linux/vmalloc.h>
@@ -200,23 +204,39 @@ static void __exit vfb_exit(void)
 module_init(vfb_init);
 module_exit(vfb_exit);
 MODULE_LICENSE("GPL");
+EOF
 ```
 
-### Compile & Auto-Load
+### 3.2 Compile, Install & Auto-Load on Boot
+
 ```bash
-cd /home/lyra/spi2hdmi/vfb_mod && make
-sudo cp vfb_simple.ko /lib/modules/`uname -r`/
+cd /home/lyra/spi2hdmi/vfb_mod
+make
+sudo cp vfb_simple.ko /lib/modules/\$(uname -r)/
 sudo depmod -a
 echo "vfb_simple" | sudo tee /etc/modules-load.d/vfb_simple.conf
 sudo modprobe vfb_simple
+
+# Verify /dev/fb1 was registered (640x480 RGB565)
+ls -l /dev/fb*
+dmesg | grep SPI2HDMI
 ```
 
 ---
 
 ## 4. Windowed Userspace SPI Bridge (`spi2hdmi-bridge`)
 
-### `spi2hdmi_bridge.c`
-```c
+Key design details for Rockchip RK3506 + Sipeed SPI2HDMI:
+* **SPI Mode & Speed:** `SPI_MODE_0` (`CPOL=0, CPHA=0`), `1 MHz` initialization commands (`0x88 0x00` for 1× `640×480` scale, `0x3A 0x55` for RGB565, `0x29` Display ON), and `25 MHz` pixel streaming.
+* **Manual GPIO `CS` (`RM_IO3`) + `D/C` (`RM_IO2`):** Keeps `CS` held continuously LOW across multi-byte command + parameter transfers without triggering Rockchip `SPI_NO_CS` driver errors.
+* **Single-Scanline Windowing (`BAND_LINES 1`):** Transfers `1,280` bytes per scanline (`< 4096`-byte Rockchip `spidev` buffer limit) with dirty-line tracking and RGB565 endian byte-swapping.
+
+### 4.1 Create `spi2hdmi_bridge.c`
+
+```bash
+mkdir -p /home/lyra/spi2hdmi/bridge && cd /home/lyra/spi2hdmi/bridge
+
+cat << 'EOF' > spi2hdmi_bridge.c
 #include <fcntl.h>
 #include <linux/gpio.h>
 #include <linux/spi/spidev.h>
@@ -379,9 +399,11 @@ int main(int argc, char **argv)
 	}
 	return 0;
 }
+EOF
 ```
 
-### Compile & Install
+### 4.2 Compile & Install
+
 ```bash
 cd /home/lyra/spi2hdmi/bridge
 gcc -O2 spi2hdmi_bridge.c -o spi2hdmi-bridge
@@ -392,8 +414,14 @@ sudo cp spi2hdmi-bridge /usr/local/bin/
 
 ## 5. RGB565 Diagnostic Test Utility (`fbtest`)
 
-### `fbtest.c`
-```c
+Standalone test utility that draws a `640×480` white border, **RED**, **GREEN**, and **BLUE** color boxes, plus **Yellow** and **Cyan** banners onto `/dev/fb1`.
+
+### 5.1 Create `fbtest.c`
+
+```bash
+mkdir -p /home/lyra/spi2hdmi/test && cd /home/lyra/spi2hdmi/test
+
+cat << 'EOF' > fbtest.c
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -525,30 +553,44 @@ int main(int argc, char **argv)
 	close(fd);
 	return 0;
 }
+EOF
 ```
 
-### Compile & Run
+### 5.2 Compile & Run Visual Test
+
 ```bash
 cd /home/lyra/spi2hdmi/test
 gcc -O2 fbtest.c -o fbtest
+
+# Stop the login console on tty1 so it does not overwrite the test boxes
 sudo systemctl stop getty@tty1.service
 sudo /home/lyra/spi2hdmi/test/fbtest /dev/fb1
+```
+
+### 5.3 Restore `80×30` Ubuntu Login Console
+
+```bash
+sudo con2fbmap 1 1
+sudo /usr/bin/setfont -C /dev/tty1 /usr/share/consolefonts/Lat15-VGA16.psf.gz
+sudo systemctl start getty@tty1.service
 ```
 
 ---
 
 ## 6. Auto-Start Systemd Service & `80×30` Linux Console
 
+Configure `/etc/systemd/system/spi2hdmi.service` to wait for `/dev/spidev0.0` and `/dev/fb1`, launch `spi2hdmi-bridge`, map `/dev/tty1` to `/dev/fb1`, apply the `8×16` VGA console font (`80×30` characters), and restart `getty@tty1` cleanly on boot:
+
 ```bash
-sudo tee /etc/default/console-setup << 'INNER'
+sudo tee /etc/default/console-setup << 'EOF'
 ACTIVE_CONSOLES="/dev/tty[1-6]"
 CHARMAP="UTF-8"
 CODESET="Lat15"
 FONTFACE="VGA"
 FONTSIZE="8x16"
-INNER
+EOF
 
-sudo tee /etc/systemd/system/spi2hdmi.service << 'INNER'
+sudo tee /etc/systemd/system/spi2hdmi.service << 'EOF'
 [Unit]
 Description=Sipeed SPI2HDMI Framebuffer Bridge
 After=systemd-modules-load.service systemd-udev-settle.service systemd-user-sessions.service
@@ -562,10 +604,28 @@ RestartSec=1
 
 [Install]
 WantedBy=multi-user.target
-INNER
+EOF
 
 sudo systemctl daemon-reload
 sudo systemctl enable --now spi2hdmi.service
+```
+
+---
+
+## 7. Quick Diagnostics & Verification
+
+```bash
+# Check /dev/spidev0.0 and /dev/fb1 nodes
+ls -l /dev/spidev0.0 /dev/fb*
+
+# Verify vfb_simple kernel module is loaded
+lsmod | grep vfb_simple
+
+# Verify GPIO lines 2 (D/C) and 3 (CS) are claimed by spi2hdmi-dc-cs
+sudo gpioinfo gpiochip0 | grep -E "line\s+(2|3):"
+
+# Check systemd bridge service status
+sudo systemctl status spi2hdmi.service --no-pager -l
 ```
 
 ---
