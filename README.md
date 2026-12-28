@@ -1,1 +1,565 @@
 # DISPLAYLYRA
+
+# Sipeed SPI2HDMI (640×480 RGB565) on Luckfox Lyra Plus
+
+Complete setup guide to drive a **Sipeed SPI2HDMI** display adapter at native **640×480 RGB565** over `/dev/spidev0.0` on a **Luckfox Lyra Plus** (Ubuntu 24.04 / Linux 6.1.99), including a virtual framebuffer kernel module (`/dev/fb1`), a windowed userspace SPI bridge, an RGB565 diagnostic test utility, and automatic `80×30` Linux console output on boot.
+
+---
+
+lyra@luckfox:~$ cat /etc/luckfox.cfg 
+TP_STATUS=1
+I2C2_STATUS=1
+I2C2_SCL_RM_IO=1
+I2C2_SDA_RM_IO=0
+SPI0_STATUS=1
+SPI0_SPEED=52000000
+SPI0_SCLK_RM_IO=5
+SPI0_MOSI_RM_IO=6
+SPI0_MISO_RM_IO=7
+SPI0_CS_RM_IO=4
+
+---
+
+## 1. Hardware Wiring
+
+| Sipeed SPI2HDMI Pin | Luckfox Lyra Plus Pin | GPIO / Function | Notes |
+| :--- | :--- | :--- | :--- |
+| **SCK** | `RM_IO5` | `SPI0_SCLK` | Hardware SPI0 clock |
+| **IO0 (MOSI)** | `RM_IO6` | `SPI0_MOSI` | Hardware SPI0 data out |
+| **IO1 (D/C)** | `RM_IO2` | `gpiochip0` line `2` | Data / Command select |
+| **CS** | `RM_IO3` | `gpiochip0` line `3` | Manual GPIO Chip Select (held low across cmd+data) |
+| **IO3** | `GND` | Ground | **Must be tied to GND before applying 5V** (4-wire SPI mode) |
+| **5V** | `5V` | Power | 5V supply |
+| **GND** | `GND` | Ground | Common ground |
+| **RST** | *Unconnected* | — | Leave floating |
+
+---
+
+## 2. Prerequisites & Kernel Headers
+
+```bash
+sudo apt update
+sudo apt install -y build-essential bc bison flex libssl-dev libgpiod-dev gpiod fbset kbd console-setup
+sudo ln -sf /usr/src/linux-headers-\((uname -r) /lib/modules/\)(uname -r)/build
+```
+
+---
+
+## 3. Virtual Framebuffer Kernel Module (`vfb_simple.ko`)
+
+```bash
+mkdir -p /home/lyra/spi2hdmi/vfb_mod && cd /home/lyra/spi2hdmi/vfb_mod
+```
+
+### `Makefile`
+```makefile
+obj-m += vfb_simple.o
+
+all:
+	make -C /lib/modules/$(shell uname -r)/build M=$(PWD) modules
+
+clean:
+	make -C /lib/modules/$(shell uname -r)/build M=$(PWD) clean
+```
+
+### `vfb_simple.c`
+```c
+#include <linux/module.h>
+#include <linux/fb.h>
+#include <linux/vmalloc.h>
+#include <linux/mm.h>
+#include <linux/uaccess.h>
+
+#define VFB_WIDTH  640
+#define VFB_HEIGHT 480
+#define VFB_BPP    16
+#define VFB_SIZE   PAGE_ALIGN(VFB_WIDTH * VFB_HEIGHT * (VFB_BPP / 8))
+
+static struct fb_info *info;
+static void *vmem;
+static u32 pseudo_palette[16];
+
+static struct fb_var_screeninfo vfb_var = {
+	.xres = VFB_WIDTH,
+	.yres = VFB_HEIGHT,
+	.xres_virtual = VFB_WIDTH,
+	.yres_virtual = VFB_HEIGHT,
+	.bits_per_pixel = VFB_BPP,
+	.red   = { .offset = 11, .length = 5 },
+	.green = { .offset = 5,  .length = 6 },
+	.blue  = { .offset = 0,  .length = 5 },
+	.activate = FB_ACTIVATE_NOW,
+};
+
+static struct fb_fix_screeninfo vfb_fix = {
+	.id = "spi2hdmi_fb",
+	.type = FB_TYPE_PACKED_PIXELS,
+	.visual = FB_VISUAL_TRUECOLOR,
+	.line_length = VFB_WIDTH * (VFB_BPP / 8),
+	.smem_len = VFB_SIZE,
+	.accel = FB_ACCEL_NONE,
+};
+
+static ssize_t vfb_read(struct fb_info *fb, char __user *buf,
+			size_t count, loff_t *ppos)
+{
+	unsigned long p = *ppos;
+	if (p >= VFB_SIZE)
+		return 0;
+	if (count > VFB_SIZE - p)
+		count = VFB_SIZE - p;
+	if (copy_to_user(buf, (char *)vmem + p, count))
+		return -EFAULT;
+	*ppos += count;
+	return count;
+}
+
+static ssize_t vfb_write(struct fb_info *fb, const char __user *buf,
+			 size_t count, loff_t *ppos)
+{
+	unsigned long p = *ppos;
+	if (p >= VFB_SIZE)
+		return -ENOSPC;
+	if (count > VFB_SIZE - p)
+		count = VFB_SIZE - p;
+	if (copy_from_user((char *)vmem + p, buf, count))
+		return -EFAULT;
+	*ppos += count;
+	return count;
+}
+
+static int vfb_setcolreg(unsigned regno, unsigned red, unsigned green,
+			 unsigned blue, unsigned transp, struct fb_info *fb)
+{
+	if (regno >= 16)
+		return -EINVAL;
+	((u32 *)fb->pseudo_palette)[regno] =
+		((red >> 11) << 11) | ((green >> 10) << 5) | (blue >> 11);
+	return 0;
+}
+
+static int vfb_mmap(struct fb_info *fb, struct vm_area_struct *vma)
+{
+	return remap_vmalloc_range(vma, (void *)fb->screen_base, vma->vm_pgoff);
+}
+
+static const struct fb_ops vfb_ops = {
+	.owner        = THIS_MODULE,
+	.fb_read      = vfb_read,
+	.fb_write     = vfb_write,
+	.fb_setcolreg = vfb_setcolreg,
+	.fb_fillrect  = sys_fillrect,
+	.fb_copyarea  = sys_copyarea,
+	.fb_imageblit = sys_imageblit,
+	.fb_mmap      = vfb_mmap,
+};
+
+static int __init vfb_init(void)
+{
+	vmem = vmalloc_user(VFB_SIZE);
+	if (!vmem)
+		return -ENOMEM;
+
+	memset(vmem, 0, VFB_SIZE);
+
+	info = framebuffer_alloc(0, NULL);
+	if (!info) {
+		vfree(vmem);
+		return -ENOMEM;
+	}
+
+	info->screen_base = (char __iomem *)vmem;
+	info->screen_size = VFB_SIZE;
+	info->fbops = &vfb_ops;
+	info->var = vfb_var;
+	info->fix = vfb_fix;
+	info->pseudo_palette = pseudo_palette;
+
+	if (register_framebuffer(info) < 0) {
+		framebuffer_release(info);
+		vfree(vmem);
+		return -EINVAL;
+	}
+
+	pr_info("SPI2HDMI: registered /dev/fb%d (%dx%d RGB565)\n",
+		info->node, VFB_WIDTH, VFB_HEIGHT);
+	return 0;
+}
+
+static void __exit vfb_exit(void)
+{
+	unregister_framebuffer(info);
+	framebuffer_release(info);
+	vfree(vmem);
+}
+
+module_init(vfb_init);
+module_exit(vfb_exit);
+MODULE_LICENSE("GPL");
+```
+
+### Compile & Auto-Load
+```bash
+cd /home/lyra/spi2hdmi/vfb_mod && make
+sudo cp vfb_simple.ko /lib/modules/\$(uname -r)/
+sudo depmod -a
+echo "vfb_simple" | sudo tee /etc/modules-load.d/vfb_simple.conf
+sudo modprobe vfb_simple
+```
+
+---
+
+## 4. Windowed Userspace SPI Bridge (`spi2hdmi-bridge`)
+
+### `spi2hdmi_bridge.c`
+```c
+#include <fcntl.h>
+#include <linux/gpio.h>
+#include <linux/spi/spidev.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#define W 640
+#define H 480
+#define BAND_LINES 1
+#define SPI_MODE   SPI_MODE_0
+#define SPI_SPEED  25000000
+#define INIT_SPEED 1000000
+#define DC_LINE    2 /* RM_IO2 */
+#define CS_LINE    3 /* RM_IO3 */
+
+static int spi_fd, gpio_lines_fd;
+
+static void set_pins(uint8_t dc, uint8_t cs)
+{
+	struct gpiohandle_data data = { .values = { dc, cs } };
+	ioctl(gpio_lines_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &data);
+}
+
+static void spi_write_buf_spd(const uint8_t *buf, size_t len, uint32_t spd)
+{
+	struct spi_ioc_transfer tr = {
+		.tx_buf = (unsigned long)buf,
+		.len = len,
+		.speed_hz = spd,
+		.bits_per_word = 8,
+	};
+	if (ioctl(spi_fd, SPI_IOC_MESSAGE(1), &tr) < 0)
+		perror("SPI_IOC_MESSAGE");
+}
+
+#define spi_write_buf(b, l) spi_write_buf_spd((b), (l), SPI_SPEED)
+
+static void send_cmd_spd(uint8_t cmd, const uint8_t *data, size_t len, uint32_t spd)
+{
+	set_pins(0, 0);
+	spi_write_buf_spd(&cmd, 1, spd);
+	if (len > 0) {
+		set_pins(1, 0);
+		spi_write_buf_spd(data, len, spd);
+	}
+	set_pins(1, 1);
+}
+
+#define send_cmd(c, d, l) send_cmd_spd((c), (d), (l), SPI_SPEED)
+
+int main(int argc, char **argv)
+{
+	const char *spi_dev  = (argc > 1) ? argv[1] : "/dev/spidev0.0";
+	const char *fb_dev   = (argc > 2) ? argv[2] : "/dev/fb1";
+	const char *gpio_dev = (argc > 3) ? argv[3] : "/dev/gpiochip0";
+
+	int chip_fd = open(gpio_dev, O_RDWR);
+	if (chip_fd < 0) {
+		perror("open gpiochip");
+		return 1;
+	}
+
+	struct gpiohandle_request req;
+	memset(&req, 0, sizeof(req));
+	req.lineoffsets[0] = DC_LINE;
+	req.lineoffsets[1] = CS_LINE;
+	req.default_values[0] = 0;
+	req.default_values[1] = 1;
+	req.flags = GPIOHANDLE_REQUEST_OUTPUT;
+	req.lines = 2;
+	strcpy(req.consumer_label, "spi2hdmi-dc-cs");
+
+	if (ioctl(chip_fd, GPIO_GET_LINEHANDLE_IOCTL, &req) < 0) {
+		perror("GPIO_GET_LINEHANDLE_IOCTL");
+		return 1;
+	}
+	gpio_lines_fd = req.fd;
+	close(chip_fd);
+
+	spi_fd = open(spi_dev, O_RDWR);
+	if (spi_fd < 0) {
+		perror("open spidev");
+		return 1;
+	}
+
+	uint8_t mode = SPI_MODE;
+	uint8_t bits = 8;
+	uint32_t speed = SPI_SPEED;
+	if (ioctl(spi_fd, SPI_IOC_WR_MODE, &mode) < 0)
+		perror("SPI_IOC_WR_MODE");
+	ioctl(spi_fd, SPI_IOC_WR_BITS_PER_WORD, &bits);
+	ioctl(spi_fd, SPI_IOC_WR_MAX_SPEED_HZ, &speed);
+
+	/* Wait 200ms for FPGA boot, then send 1x zoom (640x480) + RGB565 init at 1 MHz */
+	usleep(200000);
+	uint8_t zoom = 0x00, fmt = 0x55;
+	for (int k = 0; k < 2; k++) {
+		send_cmd_spd(0x88, &zoom, 1, INIT_SPEED);
+		usleep(5000);
+		send_cmd_spd(0x3A, &fmt, 1, INIT_SPEED);
+		usleep(5000);
+		send_cmd_spd(0x29, NULL, 0, INIT_SPEED);
+		usleep(5000);
+	}
+
+	int fb_fd = open(fb_dev, O_RDONLY);
+	if (fb_fd < 0) {
+		perror("open framebuffer");
+		return 1;
+	}
+
+	size_t fb_bytes = W * H * 2;
+	uint8_t *fb = mmap(NULL, fb_bytes, PROT_READ, MAP_SHARED, fb_fd, 0);
+	if (fb == MAP_FAILED) {
+		perror("mmap");
+		return 1;
+	}
+
+	uint8_t *shadow = calloc(1, fb_bytes);
+	uint8_t *band_buf = malloc(BAND_LINES * W * 2);
+
+	/* Force initial full-screen draw */
+	memset(shadow, 0xAA, fb_bytes);
+
+	while (1) {
+		for (int y = 0; y < H; y += BAND_LINES) {
+			size_t offset = y * W * 2;
+			size_t chunk  = BAND_LINES * W * 2;
+
+			if (memcmp(fb + offset, shadow + offset, chunk) == 0)
+				continue;
+
+			memcpy(shadow + offset, fb + offset, chunk);
+
+			/* Byte-swap RGB565 little-endian -> big-endian for SPI2HDMI */
+			const uint16_t *src = (const uint16_t *)(shadow + offset);
+			uint16_t *dst = (uint16_t *)band_buf;
+			for (size_t i = 0; i < (chunk / 2); i++)
+				dst[i] = __builtin_bswap16(src[i]);
+
+			uint8_t caset[4] = { 0, 0, (W - 1) >> 8, (W - 1) & 0xFF };
+			uint8_t raset[4] = { y >> 8, y & 0xFF, (y + BAND_LINES - 1) >> 8, (y + BAND_LINES - 1) & 0xFF };
+			uint8_t ramwr = 0x2C;
+
+			send_cmd(0x2A, caset, 4);
+			send_cmd(0x2B, raset, 4);
+
+			set_pins(0, 0);
+			spi_write_buf(&ramwr, 1);
+			set_pins(1, 0);
+			spi_write_buf(band_buf, chunk);
+			set_pins(1, 1);
+		}
+		usleep(20000);
+	}
+	return 0;
+}
+```
+
+### Compile & Install
+```bash
+cd /home/lyra/spi2hdmi/bridge
+gcc -O2 spi2hdmi_bridge.c -o spi2hdmi-bridge
+sudo cp spi2hdmi-bridge /usr/local/bin/
+```
+
+---
+
+## 5. RGB565 Diagnostic Test Utility (`fbtest`)
+
+### `fbtest.c`
+```c
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#define W 640
+#define H 480
+
+#define C_BLACK   0x0000
+#define C_WHITE   0xFFFF
+#define C_RED     0xF800
+#define C_GREEN   0x07E0
+#define C_BLUE    0x001F
+#define C_YELLOW  0xFFE0
+#define C_CYAN    0x07FF
+
+static const struct { char ch; uint8_t rows[7]; } font5x7[] = {
+	{'A', {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}},
+	{'B', {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E}},
+	{'C', {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E}},
+	{'D', {0x1C,0x12,0x11,0x11,0x11,0x12,0x1C}},
+	{'E', {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}},
+	{'F', {0x1F,0x10,0x10,0x1E,0x10,0x10,0x10}},
+	{'G', {0x0E,0x11,0x10,0x17,0x11,0x11,0x0F}},
+	{'H', {0x11,0x11,0x11,0x1F,0x11,0x11,0x11}},
+	{'I', {0x0E,0x04,0x04,0x04,0x04,0x04,0x0E}},
+	{'K', {0x11,0x12,0x14,0x18,0x14,0x12,0x11}},
+	{'L', {0x10,0x10,0x10,0x10,0x10,0x10,0x1F}},
+	{'M', {0x11,0x1B,0x15,0x15,0x11,0x11,0x11}},
+	{'N', {0x11,0x19,0x15,0x13,0x11,0x11,0x11}},
+	{'O', {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E}},
+	{'P', {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10}},
+	{'R', {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11}},
+	{'S', {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E}},
+	{'T', {0x1F,0x04,0x04,0x04,0x04,0x04,0x04}},
+	{'U', {0x11,0x11,0x11,0x11,0x11,0x11,0x0E}},
+	{'W', {0x11,0x11,0x11,0x15,0x15,0x1B,0x11}},
+	{'X', {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11}},
+	{'Y', {0x11,0x11,0x0A,0x04,0x04,0x04,0x04}},
+	{'0', {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E}},
+	{'2', {0x0E,0x11,0x01,0x02,0x04,0x08,0x1F}},
+	{'4', {0x02,0x06,0x0A,0x12,0x1F,0x02,0x02}},
+	{'5', {0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E}},
+	{'6', {0x06,0x08,0x10,0x1E,0x11,0x11,0x0E}},
+	{'8', {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}},
+	{' ', {0x00,0x00,0x00,0x00,0x00,0x00,0x00}},
+};
+
+static void fill_rect(uint16_t *fb, int x0, int y0, int w, int h, uint16_t color)
+{
+	for (int y = y0; y < y0 + h && y < H; y++) {
+		for (int x = x0; x < x0 + w && x < W; x++) {
+			if (x >= 0 && y >= 0)
+				fb[y * W + x] = color;
+		}
+	}
+}
+
+static void draw_char(uint16_t *fb, int x0, int y0, char c, int scale, uint16_t color)
+{
+	const uint8_t *rows = NULL;
+	for (size_t i = 0; i < sizeof(font5x7) / sizeof(font5x7[0]); i++) {
+		if (font5x7[i].ch == c) {
+			rows = font5x7[i].rows;
+			break;
+		}
+	}
+	if (!rows)
+		return;
+
+	for (int r = 0; r < 7; r++) {
+		for (int col = 0; col < 5; col++) {
+			if (rows[r] & (1 << (4 - col)))
+				fill_rect(fb, x0 + col * scale, y0 + r * scale, scale, scale, color);
+		}
+	}
+}
+
+static void draw_text_centered(uint16_t *fb, int box_x, int box_y, int box_w, int box_h,
+			       const char *str, int scale, uint16_t color)
+{
+	int len = (int)strlen(str);
+	int text_w = len * (6 * scale) - scale;
+	int text_h = 7 * scale;
+	int x = box_x + (box_w - text_w) / 2;
+	int y = box_y + (box_h - text_h) / 2;
+
+	for (int i = 0; i < len; i++)
+		draw_char(fb, x + i * (6 * scale), y, str[i], scale, color);
+}
+
+int main(int argc, char **argv)
+{
+	const char *fb_dev = (argc > 1) ? argv[1] : "/dev/fb1";
+	int fd = open(fb_dev, O_RDWR);
+	if (fd < 0) {
+		perror("open fb");
+		return 1;
+	}
+
+	uint16_t *fb = mmap(NULL, W * H * 2, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (fb == MAP_FAILED) {
+		perror("mmap");
+		return 1;
+	}
+
+	fill_rect(fb, 0, 0, W, H, C_WHITE);
+	fill_rect(fb, 6, 6, W - 12, H - 12, C_BLACK);
+
+	fill_rect(fb, 18,  18, 190, 150, C_RED);
+	draw_text_centered(fb, 18,  18, 190, 150, "RED", 4, C_WHITE);
+
+	fill_rect(fb, 225, 18, 190, 150, C_GREEN);
+	draw_text_centered(fb, 225, 18, 190, 150, "GREEN", 4, C_BLACK);
+
+	fill_rect(fb, 432, 18, 190, 150, C_BLUE);
+	draw_text_centered(fb, 432, 18, 190, 150, "BLUE", 4, C_WHITE);
+
+	fill_rect(fb, 18, 186, 604, 128, C_YELLOW);
+	draw_text_centered(fb, 18, 186, 604, 128, "LUCKFOX LYRA 640X480", 4, C_BLACK);
+
+	fill_rect(fb, 18, 332, 604, 128, C_CYAN);
+	draw_text_centered(fb, 18, 332, 604, 128, "SPI2HDMI RGB565 TEST", 4, C_BLACK);
+
+	munmap(fb, W * H * 2);
+	close(fd);
+	return 0;
+}
+```
+
+### Compile & Run
+```bash
+cd /home/lyra/spi2hdmi/test
+gcc -O2 fbtest.c -o fbtest
+sudo systemctl stop getty@tty1.service
+sudo /home/lyra/spi2hdmi/test/fbtest /dev/fb1
+```
+
+---
+
+## 6. Auto-Start Systemd Service & `80×30` Linux Console
+
+```bash
+sudo tee /etc/default/console-setup << 'INNER'
+ACTIVE_CONSOLES="/dev/tty[1-6]"
+CHARMAP="UTF-8"
+CODESET="Lat15"
+FONTFACE="VGA"
+FONTSIZE="8x16"
+INNER
+
+sudo tee /etc/systemd/system/spi2hdmi.service << 'INNER'
+[Unit]
+Description=Sipeed SPI2HDMI Framebuffer Bridge
+After=systemd-modules-load.service systemd-udev-settle.service systemd-user-sessions.service
+
+[Service]
+ExecStartPre=/bin/sh -c 'for i in \$(seq 1 30); do [ -c /dev/spidev0.0 ] && [ -c /dev/fb1 ] && exit 0; sleep 0.2; done; exit 1'
+ExecStart=/usr/local/bin/spi2hdmi-bridge /dev/spidev0.0 /dev/fb1 /dev/gpiochip0
+ExecStartPost=/bin/sh -c 'sleep 1 && /usr/bin/dmesg -n 1 && /usr/bin/con2fbmap 1 1 && /usr/bin/setfont -C /dev/tty1 /usr/share/consolefonts/Lat15-VGA16.psf.gz && /bin/systemctl restart getty@tty1.service'
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
+INNER
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now spi2hdmi.service
+```
