@@ -688,6 +688,233 @@ sudo /home/lyra/spi2hdmi/test/fbtest /dev/fb1
 sudo con2fbmap 1 1
 sudo setfont -C /dev/tty1 /usr/share/consolefonts/Lat15-VGA16.psf.gz 2>/dev/null || true
 sudo systemctl start getty@tty1.service
+
+# Sweet Test
+
+cd ~/spi2hdmi/speeds
+
+cat << 'EOF' > spi2hdmi_sweep_test.c
+#include <fcntl.h>
+#include <linux/gpio.h>
+#include <linux/spi/spidev.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <time.h>
+#include <unistd.h>
+
+#define W 640
+#define H 480
+#define BAND_LINES 80
+#define STEP_SEC   30.0
+#define SPI_MODE   SPI_MODE_0
+#define INIT_SPEED 1000000
+#define CMD_SPEED  10000000
+#define DC_LINE    2 /* RM_IO2 */
+#define CS_LINE    3 /* RM_IO3 */
+
+static int spi_fd, gpio_lines_fd;
+static volatile int keep_running = 1;
+
+void handle_sigint(int sig) { (void)sig; keep_running = 0; }
+
+static double get_time_sec(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+static void set_pins(uint8_t dc, uint8_t cs) {
+    struct gpiohandle_data data = { .values = { dc, cs } };
+    ioctl(gpio_lines_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, &data);
+}
+
+static void spi_write_buf_spd(const uint8_t *buf, size_t len, uint32_t spd) {
+    struct spi_ioc_transfer tr = {
+        .tx_buf = (unsigned long)buf, .len = len, .speed_hz = spd, .bits_per_word = 8
+    };
+    if (ioctl(spi_fd, SPI_IOC_MESSAGE(1), &tr) < 0) perror("SPI_IOC_MESSAGE");
+}
+
+static void send_cmd_spd(uint8_t cmd, const uint8_t *data, size_t len, uint32_t spd) {
+    set_pins(0, 0);
+    spi_write_buf_spd(&cmd, 1, spd);
+    if (len > 0) { set_pins(1, 0); spi_write_buf_spd(data, len, spd); }
+    set_pins(1, 1);
+}
+
+static void init_fpga(void) {
+    uint8_t zoom = 0x00, fmt = 0x55;
+    uint8_t ca[4] = {0, 0, (W - 1) >> 8, (W - 1) & 0xFF};
+    for (int k = 0; k < 2; k++) {
+        send_cmd_spd(0x88, &zoom, 1, INIT_SPEED); usleep(5000);
+        send_cmd_spd(0x3A, &fmt, 1, INIT_SPEED);  usleep(5000);
+        send_cmd_spd(0x29, NULL, 0, INIT_SPEED);  usleep(5000);
+        send_cmd_spd(0x2A, ca, 4, INIT_SPEED);    usleep(5000);
+    }
+}
+
+static const uint8_t font5x7[][5] = {
+    {0x3E,0x51,0x49,0x45,0x3E}, {0x00,0x42,0x7F,0x40,0x00}, {0x42,0x61,0x51,0x49,0x46},
+    {0x21,0x41,0x45,0x4B,0x31}, {0x18,0x14,0x12,0x7F,0x10}, {0x27,0x45,0x45,0x45,0x39},
+    {0x3C,0x4A,0x49,0x49,0x30}, {0x01,0x71,0x09,0x05,0x03}, {0x36,0x49,0x49,0x49,0x36},
+    {0x06,0x49,0x49,0x29,0x1E}, {0x00,0x60,0x60,0x00,0x00}, {0x7F,0x02,0x0C,0x02,0x7F},
+    {0x7F,0x08,0x08,0x08,0x7F}, {0x44,0x64,0x54,0x4C,0x44}, {0x46,0x49,0x49,0x49,0x31},
+    {0x01,0x01,0x7F,0x01,0x01}, {0x7F,0x49,0x49,0x49,0x41}, {0x3E,0x41,0x41,0x41,0x22},
+    {0x3E,0x41,0x41,0x41,0x3E}, {0x7F,0x09,0x09,0x09,0x06}, {0x7F,0x40,0x40,0x40,0x40},
+    {0x00,0x00,0x00,0x00,0x00}
+};
+
+static int char_idx(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    switch (c) {
+        case '.': return 10; case 'M': return 11; case 'H': return 12; case 'z': return 13;
+        case 'S': return 14; case 'T': return 15; case 'E': return 16; case 'C': return 17;
+        case 'O': return 18; case 'P': return 19; case 'L': return 20; default:  return 21;
+    }
+}
+
+static void draw_text(uint16_t *fb, int x, int y, const char *str, int sc, uint16_t fg, uint16_t bg) {
+    for (int i = 0; str[i]; i++) {
+        int idx = char_idx(str[i]);
+        for (int c = 0; c < 6; c++) {
+            uint8_t bits = (c < 5) ? font5x7[idx][c] : 0;
+            for (int r = 0; r < 8; r++) {
+                uint16_t col = (bits & (1 << r)) ? fg : bg;
+                for (int sy = 0; sy < sc; sy++)
+                    for (int sx = 0; sx < sc; sx++) {
+                        int px = x + (i * 6 + c) * sc + sx, py = y + r * sc + sy;
+                        if (px >= 0 && px < W && py >= 0 && py < H) fb[py * W + px] = col;
+                    }
+            }
+        }
+    }
+}
+
+static void render_frame(uint16_t *fb, int frame, const char *label) {
+    const uint16_t bars[8] = {0xFFFF, 0xFFE0, 0x07FF, 0x07E0, 0xF81F, 0xF800, 0x001F, 0x0000};
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            if (y < 240) fb[y * W + x] = bars[(x * 8) / W];
+            else if (y < 360) fb[y * W + x] = ((x + y) & 1) ? 0xFFFF : 0x0000;
+            else {
+                int pos = (frame * 12) % W;
+                fb[y * W + x] = (abs(x - pos) < 12) ? 0xF800 : (((x / 16) % 2) ? 0x4208 : 0x2104);
+            }
+        }
+    }
+    for (int y = 12; y < 56; y++)
+        for (int x = 12; x < 430; x++) fb[y * W + x] = 0x0000;
+    draw_text(fb, 20, 20, label, 4, 0xFFE0, 0x0000);
+}
+
+static void push_frame(uint16_t *fb, uint16_t *shadow, uint8_t *band_buf, uint32_t pix_spd, int full) {
+    int expected_y = -1;
+    int streaming = 0;
+
+    for (int y = 0; y < H; y += BAND_LINES) {
+        size_t off = y * W * 2, chunk = BAND_LINES * W * 2;
+        if (!full && memcmp((uint8_t *)fb + off, (uint8_t *)shadow + off, chunk) == 0) {
+            if (streaming) {
+                set_pins(1, 1);
+                streaming = 0;
+            }
+            continue;
+        }
+        memcpy((uint8_t *)shadow + off, (uint8_t *)fb + off, chunk);
+        const uint16_t *src = (const uint16_t *)((uint8_t *)shadow + off);
+        uint16_t *dst = (uint16_t *)band_buf;
+        for (size_t i = 0; i < (chunk / 2); i++) dst[i] = __builtin_bswap16(src[i]);
+
+        if (!streaming || y != expected_y) {
+            if (streaming) set_pins(1, 1);
+            uint8_t raset[4] = {y >> 8, y & 0xFF, (H - 1) >> 8, (H - 1) & 0xFF};
+            uint8_t ramwr = 0x2C;
+            send_cmd_spd(0x2B, raset, 4, CMD_SPEED);
+            set_pins(0, 0); spi_write_buf_spd(&ramwr, 1, CMD_SPEED);
+            set_pins(1, 0);
+            streaming = 1;
+        }
+
+        spi_write_buf_spd(band_buf, chunk, pix_spd);
+        expected_y = y + BAND_LINES;
+    }
+
+    if (streaming) {
+        set_pins(1, 1);
+    }
+}
+
+int main(int argc, char **argv) {
+    const char *spi_dev = (argc > 1) ? argv[1] : "/dev/spidev0.0";
+    const char *gpio_dev = (argc > 2) ? argv[2] : "/dev/gpiochip0";
+    signal(SIGINT, handle_sigint);
+
+    int chip_fd = open(gpio_dev, O_RDWR);
+    if (chip_fd < 0) { perror("gpiochip"); return 1; }
+    struct gpiohandle_request req = {
+        .lineoffsets = {DC_LINE, CS_LINE}, .default_values = {0, 1},
+        .flags = GPIOHANDLE_REQUEST_OUTPUT, .lines = 2, .consumer_label = "spi2hdmi-sweep"
+    };
+    if (ioctl(chip_fd, GPIO_GET_LINEHANDLE_IOCTL, &req) < 0) { perror("gpio line"); return 1; }
+    gpio_lines_fd = req.fd; close(chip_fd);
+
+    spi_fd = open(spi_dev, O_RDWR);
+    if (spi_fd < 0) { perror("spidev"); return 1; }
+    uint8_t mode = SPI_MODE, bits = 8;
+    ioctl(spi_fd, SPI_IOC_WR_MODE, &mode);
+    ioctl(spi_fd, SPI_IOC_WR_BITS_PER_WORD, &bits);
+
+    usleep(200000);
+    init_fpga();
+
+    size_t fb_bytes = W * H * 2;
+    uint16_t *fb = malloc(fb_bytes), *shadow = malloc(fb_bytes);
+    uint8_t *band_buf = malloc(BAND_LINES * W * 2);
+    uint32_t speeds[] = {50000000};
+    int num_speeds = sizeof(speeds) / sizeof(speeds[0]);
+
+    for (int s = 0; s < num_speeds && keep_running; s++) {
+        uint32_t req_spd = speeds[s], act_spd = 0;
+        ioctl(spi_fd, SPI_IOC_WR_MAX_SPEED_HZ, &req_spd);
+        ioctl(spi_fd, SPI_IOC_RD_MAX_SPEED_HZ, &act_spd);
+        printf(">>> STEP %d/%d: Req %.1f MHz | Actual %.1f MHz (%.0fs) <<<\n",
+               s + 1, num_speeds, req_spd / 1e6, act_spd / 1e6, STEP_SEC);
+        init_fpga();
+        double t0 = get_time_sec();
+        int frame = 0;
+        while (keep_running) {
+            double el = get_time_sec() - t0;
+            if (el >= STEP_SEC) break;
+            char label[32];
+            snprintf(label, sizeof(label), "%.1fMHz %02dS", act_spd / 1e6, (int)STEP_SEC - (int)el);
+            render_frame(fb, frame, label);
+            push_frame(fb, shadow, band_buf, act_spd, frame == 0);
+            frame++;
+        }
+        printf("    Done %.1f MHz: %d frames (%.2f FPS)\n", act_spd / 1e6, frame, frame / STEP_SEC);
+    }
+
+    uint32_t safe_spd = 25000000;
+    ioctl(spi_fd, SPI_IOC_WR_MAX_SPEED_HZ, &safe_spd);
+    init_fpga();
+    render_frame(fb, 0, "TEST COMPLETE");
+    push_frame(fb, shadow, band_buf, safe_spd, 1);
+    printf("\n>>> ALL STEPS FINISHED - TEST COMPLETE displayed on HDMI <<<\n");
+
+    free(fb); free(shadow); free(band_buf); close(gpio_lines_fd); close(spi_fd);
+    return 0;
+}
+EOF
+
+sudo systemctl stop spi2hdmi.service
+gcc -O3 -mcpu=cortex-a7 -mfpu=neon-vfpv4 spi2hdmi_sweep_test.c -o spi2hdmi_sweep_test
+sudo ./spi2hdmi_sweep_test /dev/spidev0.0 /dev/gpiochip0
+sudo systemctl start spi2hdmi.service
+
 ```
 
 ---
