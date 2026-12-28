@@ -567,3 +567,15 @@ INNER
 sudo systemctl daemon-reload
 sudo systemctl enable --now spi2hdmi.service
 ```
+
+---
+
+## ⚠️ Disclaimer
+> **Warning:** Use of this repository is at your own risk. The project developer accept no liability for hardware damage, malfunctions, or safety hazards resulting from replication.
+
+---
+
+## ☕ Support My Work
+If this open hardware project brings utility to you, consider supporting my design pipeline!
+
+[![Buy Me A Coffee](https://img.shields.io/badge/buy_me_a_coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)]
