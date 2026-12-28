@@ -626,6 +626,17 @@ sudo gpioinfo gpiochip0 | grep -E "line\s+(2|3):"
 
 # Check systemd bridge service status
 sudo systemctl status spi2hdmi.service --no-pager -l
+
+# Run fbtest
+sudo systemctl stop getty@tty1.service
+sudo con2fbmap 1 0 2>/dev/null || true
+
+sudo /home/lyra/spi2hdmi/test/fbtest /dev/fb1
+
+# Restore Login
+sudo con2fbmap 1 1
+sudo setfont -C /dev/tty1 /usr/share/consolefonts/Lat15-VGA16.psf.gz 2>/dev/null || true
+sudo systemctl start getty@tty1.service
 ```
 
 ---
