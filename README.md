@@ -653,7 +653,7 @@ sudo systemctl start getty@tty1.service
 
 # Sweet Test
 
-cd ~/spi2hdmi/speeds
+mkdir -p ~/spi2hdmi/speeds; cd ~/spi2hdmi/speeds
 
 cat << 'EOF' > spi2hdmi_sweep_test.c
 #include <fcntl.h>
