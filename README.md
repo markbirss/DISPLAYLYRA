@@ -10,6 +10,7 @@ DIY HDMI output for Luckfox Lyra on spidev0.0 using spi2hdmi module
 
 <img width="1600" height="1200" alt="image" src="https://github.com/user-attachments/assets/b4d061b1-661a-4c7c-8db2-d867dafa9e18" />
 
+<img width="1525" height="889" alt="image" src="https://github.com/user-attachments/assets/145f173f-6443-40f3-9d82-79bf4927dc20" />
 
 
 # Sipeed SPI2HDMI (640×480 RGB565) on Luckfox Lyra Plus
