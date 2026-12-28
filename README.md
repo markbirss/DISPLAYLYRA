@@ -642,6 +642,10 @@ My rk3506-ubuntu OS
 
 https://github.com/markbirss/rk3506-ubuntu/tree/luckfox-bpi
 
+The picocalc variant will still need some modification (todo)
+
+https://github.com/markbirss/rk3506-ubuntu-luckfox-lyra-w-picocalc
+
 SPI2HDMI Module
 
 https://www.aliexpress.com/item/1005010430090364.html
