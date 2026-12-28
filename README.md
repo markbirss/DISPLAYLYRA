@@ -1,4 +1,4 @@
-# DISPLAYLYRA DIY HDMI output for Luckfox Lyra on spidev0.0 using spi2hdmi module
+# DISPLAYLYRA DIY HDMI output for Luckfox Lyra using spi2hdmi module
 
 # Sipeed SPI2HDMI (640×480 RGB565) on Luckfox Lyra Plus
 
