@@ -205,7 +205,7 @@ MODULE_LICENSE("GPL");
 ### Compile & Auto-Load
 ```bash
 cd /home/lyra/spi2hdmi/vfb_mod && make
-sudo cp vfb_simple.ko /lib/modules/\$(uname -r)/
+sudo cp vfb_simple.ko /lib/modules/`uname -r`/
 sudo depmod -a
 echo "vfb_simple" | sudo tee /etc/modules-load.d/vfb_simple.conf
 sudo modprobe vfb_simple
