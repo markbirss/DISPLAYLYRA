@@ -417,7 +417,7 @@ sudo cp spi2hdmi-bridge /usr/local/bin/
 
 Standalone test utility that draws a `640×480` white border, **RED**, **GREEN**, and **BLUE** color boxes, plus **Yellow** and **Cyan** banners onto `/dev/fb1`.
 
-### 5.1 Create `fbtest.c`
+### 5.1 Create and compile `fbtest.c`
 
 ```bash
 mkdir -p /home/lyra/spi2hdmi/test && cd /home/lyra/spi2hdmi/test
@@ -555,24 +555,8 @@ int main(int argc, char **argv)
 	return 0;
 }
 EOF
-```
 
-### 5.2 Compile fbtest
-
-```bash
-cd /home/lyra/spi2hdmi/test
 gcc -O2 fbtest.c -o fbtest
-
-# Stop the login console on tty1 so it does not overwrite the test boxes
-sudo systemctl stop getty@tty1.service
-```
-
-### 5.3 Restore `80×30` Ubuntu Login Console
-
-```bash
-sudo con2fbmap 1 1
-sudo /usr/bin/setfont -C /dev/tty1 /usr/share/consolefonts/Lat15-VGA16.psf.gz
-sudo systemctl start getty@tty1.service
 ```
 
 ---
@@ -630,10 +614,9 @@ sudo systemctl status spi2hdmi.service --no-pager -l
 # Run fbtest
 sudo systemctl stop getty@tty1.service
 sudo con2fbmap 1 0 2>/dev/null || true
-
 sudo /home/lyra/spi2hdmi/test/fbtest /dev/fb1
 
-# Restore Login
+# Restore `80×30` Ubuntu Login Console
 sudo con2fbmap 1 1
 sudo setfont -C /dev/tty1 /usr/share/consolefonts/Lat15-VGA16.psf.gz 2>/dev/null || true
 sudo systemctl start getty@tty1.service
