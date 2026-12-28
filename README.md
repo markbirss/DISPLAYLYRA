@@ -104,9 +104,6 @@ cat << 'EOF' > vfb_simple.c
 #include <linux/vmalloc.h>
 #include <linux/mm.h>
 #include <linux/uaccess.h>
-#include <linux/wait.h>
-#include <linux/poll.h>
-#include <linux/atomic.h>
 
 #define VFB_WIDTH  640
 #define VFB_HEIGHT 480
@@ -116,14 +113,6 @@ cat << 'EOF' > vfb_simple.c
 static struct fb_info *info;
 static void *vmem;
 static u32 pseudo_palette[16];
-static DECLARE_WAIT_QUEUE_HEAD(vfb_waitq);
-static atomic_t vfb_dirty_seq = ATOMIC_INIT(0);
-
-static void vfb_mark_dirty(void)
-{
-        atomic_inc(&vfb_dirty_seq);
-        wake_up_interruptible(&vfb_waitq);
-}
 
 static struct fb_var_screeninfo vfb_var = {
         .xres = VFB_WIDTH,
@@ -134,7 +123,6 @@ static struct fb_var_screeninfo vfb_var = {
         .red   = { .offset = 11, .length = 5 },
         .green = { .offset = 5,  .length = 6 },
         .blue  = { .offset = 0,  .length = 5 },
-        .pixclock = 108695, /* ~30 Hz refresh hint for 640x480 */
         .activate = FB_ACTIVATE_NOW,
 };
 
@@ -172,7 +160,6 @@ static ssize_t vfb_write(struct fb_info *fb, const char __user *buf,
         if (copy_from_user((char *)vmem + p, buf, count))
                 return -EFAULT;
         *ppos += count;
-        vfb_mark_dirty();
         return count;
 }
 
@@ -186,30 +173,6 @@ static int vfb_setcolreg(unsigned regno, unsigned red, unsigned green,
         return 0;
 }
 
-static void vfb_fillrect(struct fb_info *fb, const struct fb_fillrect *rect)
-{
-        sys_fillrect(fb, rect);
-        vfb_mark_dirty();
-}
-
-static void vfb_copyarea(struct fb_info *fb, const struct fb_copyarea *area)
-{
-        sys_copyarea(fb, area);
-        vfb_mark_dirty();
-}
-
-static void vfb_imageblit(struct fb_info *fb, const struct fb_image *image)
-{
-        sys_imageblit(fb, image);
-        vfb_mark_dirty();
-}
-
-static __poll_t vfb_poll(struct fb_info *fb, struct file *file, poll_table *wait)
-{
-        poll_wait(file, &vfb_waitq, wait);
-        return EPOLLIN | EPOLLRDNORM;
-}
-
 static int vfb_mmap(struct fb_info *fb, struct vm_area_struct *vma)
 {
         return remap_vmalloc_range(vma, (void *)fb->screen_base, vma->vm_pgoff);
@@ -220,10 +183,9 @@ static const struct fb_ops vfb_ops = {
         .fb_read      = vfb_read,
         .fb_write     = vfb_write,
         .fb_setcolreg = vfb_setcolreg,
-        .fb_fillrect  = vfb_fillrect,
-        .fb_copyarea  = vfb_copyarea,
-        .fb_imageblit = vfb_imageblit,
-        .fb_poll      = vfb_poll,
+        .fb_fillrect  = sys_fillrect,
+        .fb_copyarea  = sys_copyarea,
+        .fb_imageblit = sys_imageblit,
         .fb_mmap      = vfb_mmap,
 };
 
@@ -254,7 +216,7 @@ static int __init vfb_init(void)
                 return -EINVAL;
         }
 
-        pr_info("SPI2HDMI: registered /dev/fb%d (%dx%d RGB565, 30Hz)\n",
+        pr_info("SPI2HDMI: registered /dev/fb%d (%dx%d RGB565)\n",
                 info->node, VFB_WIDTH, VFB_HEIGHT);
         return 0;
 }
