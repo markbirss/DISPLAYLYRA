@@ -1,3 +1,5 @@
+<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/9778711a-1824-426a-9e09-cd64521f33f5" />
+
 # DISPLAYLYRA DIY HDMI output for Luckfox Lyra using spi2hdmi module
 
 # Sipeed SPI2HDMI (640×480 RGB565) on Luckfox Lyra Plus
@@ -5,8 +7,6 @@
 Complete setup guide to drive a **Sipeed SPI2HDMI** display adapter at native **640×480 RGB565** over `/dev/spidev0.0` on a **Luckfox Lyra Plus** (Ubuntu 24.04 / Linux 6.1.99), including a virtual framebuffer kernel module (`/dev/fb1`), a windowed userspace SPI bridge, an RGB565 diagnostic test utility, and automatic `80×30` Linux console output on boot.
 
 DIY HDMI output for Luckfox Lyra on spidev0.0 using spi2hdmi module 
-
-<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/9778711a-1824-426a-9e09-cd64521f33f5" />
 
 <img width="1600" height="1311" alt="image" src="https://github.com/user-attachments/assets/818bdac6-6f9e-4b43-97bf-b32333d2c488" />
 
