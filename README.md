@@ -6,6 +6,8 @@ Complete setup guide to drive a **Sipeed SPI2HDMI** display adapter at native **
 
 DIY HDMI output for Luckfox Lyra on spidev0.0 using spi2hdmi module 
 
+<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/9778711a-1824-426a-9e09-cd64521f33f5" />
+
 <img width="1600" height="1311" alt="image" src="https://github.com/user-attachments/assets/818bdac6-6f9e-4b43-97bf-b32333d2c488" />
 
 <img width="840" height="917" alt="image" src="https://github.com/user-attachments/assets/350bd9d1-653b-4a3c-a409-4041a9679b38" />
